@@ -4,6 +4,7 @@
 
 import expect show *
 import io
+import modbus.exception as modbus
 import modbus.framer as modbus
 import modbus.rs485 as modbus
 
@@ -13,6 +14,8 @@ main:
   test-frame-bytes
   test-timings
   test-inter-frame-delay
+  test-parts
+  test-noise
 
 frame -> modbus.Frame:
   return modbus.Frame
@@ -95,3 +98,76 @@ test-inter-frame-delay:
   framer.read (io.Reader buffer.bytes)
   framer.write frame io.Buffer
   expect-equals [4166, 4166, 3166, 4166, 4166] framer.sleeps
+
+/**
+A reader that returns its parts with delays, like a UART driver.
+
+A part is either a byte array, or the number of milliseconds until the next one.
+*/
+class PartsReader extends io.Reader:
+  parts_/Deque
+
+  constructor parts/List:
+    parts_ = Deque.from parts
+
+  read_ -> ByteArray?:
+    while not parts_.is-empty:
+      part := parts_.first
+      if part is ByteArray: return parts_.remove-first
+      sleep --ms=part
+      // Only remove the delay if there wasn't any timeout.
+      parts_.remove-first
+    return null
+
+frame-bytes framer/modbus.RtuFramer --size/int -> ByteArray:
+  buffer := io.Buffer
+  frame := modbus.Frame
+      --transaction-id=modbus.Frame.NO-TRANSACTION-ID
+      --unit-id=1
+      --function-code=3
+      --data=(ByteArray size: it)
+  framer.write frame buffer
+  return buffer.bytes
+
+test-parts:
+  framer := modbus.RtuFramer --baud-rate=9600
+  short := frame-bytes framer --size=5
+  long := frame-bytes framer --size=251
+
+  // Byte by byte.
+  parts := []
+  short.do: parts.add #[it]
+  expect-equals 5 (framer.read (PartsReader parts)).data.size
+
+  // The UART driver of the ESP32 reports the data after 105 bytes. At 9600 baud that's
+  // about 110ms.
+  reader := PartsReader [long[..105], 110, long[105..210], 50, long[210..], 300, short]
+  read := framer.read reader
+  expect-equals (ByteArray 251: it) read.data
+  // The next frame isn't affected.
+  read = framer.read reader
+  expect-equals (ByteArray 5: it) read.data
+  expect-null (framer.read reader)
+
+  // Noise after a frame is ignored.
+  read = framer.read (PartsReader [short, #[0]])
+  expect-equals (ByteArray 5: it) read.data
+
+test-noise:
+  framer := modbus.RtuFramer --baud-rate=9600
+  short := frame-bytes framer --size=5
+
+  // Noise doesn't affect a frame that comes later.
+  reader := PartsReader [#[0], 60, short]
+  expect-noise framer reader
+  expect-equals 5 (framer.read reader).data.size
+
+  // A lot of noise isn't kept in memory.
+  parts := List 1000: ByteArray 100: it
+  exception := expect-noise framer (PartsReader parts)
+  expect (exception.data as ByteArray).size < 512
+
+expect-noise framer/modbus.RtuFramer reader/io.Reader -> modbus.ModbusException:
+  exception := catch: framer.read reader
+  expect exception is modbus.ModbusException
+  return exception
