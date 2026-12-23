@@ -7,6 +7,9 @@ import io
 class Frame:
   static NO-TRANSACTION-ID ::= -1
 
+  /** The bits that transports have for the transaction id. Ids wrap around. */
+  static TRANSACTION-ID-MASK ::= 0xFFFF
+
   /**
   The transaction id of the frame.
 
