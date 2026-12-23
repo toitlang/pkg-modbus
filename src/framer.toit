@@ -35,6 +35,15 @@ class Frame:
 
   constructor --.transaction-id --.unit-id --.function-code --.data:
 
+  /** Whether this frame can be the response to the given $request. */
+  is-response-to_ request/Frame -> bool:
+    if transaction-id != NO-TRANSACTION-ID: return transaction-id == request.transaction-id
+    // Without transaction ids, only the unit id tells whether this is the late response of
+    // another station.
+    // A request for one of the special ids can be answered by any station.
+    if request.unit-id == 0 or request.unit-id == 255: return true
+    return unit-id == request.unit-id
+
 interface Framer:
   read reader/io.Reader -> Frame?
   write frame/Frame writer

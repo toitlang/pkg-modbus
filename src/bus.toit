@@ -193,9 +193,13 @@ If the transport is a $TransactionTransport, then its $TransactionTransport.do-t
   around each request and its response.
 */
 class SynchronousModbus extends ModbusBase:
+  static MAX-LATE-RESPONSES_ ::= 8
+
   transport_/Transport
   mutex_ ::= monitor.Mutex
   next-transaction-id_/int := 0
+  // Whether a request didn't get its response, which might thus still arrive.
+  is-missing-response_/bool := false
   is-closed_/bool := false
 
   /**
@@ -224,10 +228,14 @@ class SynchronousModbus extends ModbusBase:
       frame := Frame --transaction-id=id --unit-id=unit-id --function-code=request.function-code --data=request.to-byte-array
       response-frame/Frame? := null
       exchange := :
+        if is-missing-response_ and not transport_.supports-parallel-sessions:
+          discard-late-responses_
+        is-missing-response_ = not is-broadcast
         transport_.write frame
         if not is-broadcast:
           with-timeout timeout_:
-            response-frame = read-response_ id
+            response-frame = read-response_ frame
+          is-missing-response_ = false
       if transport_ is TransactionTransport:
         (transport_ as TransactionTransport).do-transaction exchange
       else:
@@ -236,12 +244,31 @@ class SynchronousModbus extends ModbusBase:
       return deserialize-response.call response-frame
     unreachable
 
-  read-response_ id/int -> Frame:
+  read-response_ request/Frame -> Frame:
     while true:
       frame := transport_.read
       if not frame: throw CLOSED-ERROR
-      if frame.transaction-id == Frame.NO-TRANSACTION-ID or frame.transaction-id == id: return frame
-      logger_.warn "unpaired response" --tags={"expected": id, "received": frame.transaction-id}
+      if frame.is-response-to_ request: return frame
+      logger_.warn "unpaired response" --tags={
+        "expected": request.transaction-id,
+        "received": frame.transaction-id,
+        "expected-unit-id": request.unit-id,
+        "received-unit-id": frame.unit-id,
+      }
+
+  /**
+  Discards the responses that arrived after their requests timed out.
+
+  Nobody reads between the requests. Without a transaction id, the late response would be
+    taken for the response of the next request. The response of that one would then be late
+    again, and so on.
+  */
+  discard-late-responses_ -> none:
+    MAX-LATE-RESPONSES_.repeat:
+      exception := catch --unwind=(: it is not ModbusException and it != DEADLINE-EXCEEDED-ERROR):
+        with-timeout --ms=2:
+          if not transport_.read: return
+      if exception == DEADLINE-EXCEEDED-ERROR: return
 
 /**
 A signal synchronization primitive.
@@ -277,6 +304,8 @@ class TransactionManager_:
 
   run-task_ := null
   next-id_ := 0
+  // The request of the most recent transaction. Null, if it hasn't been written yet, or is done.
+  last-request_/Frame? := null
   closed_/bool := false
   read-loop-is-running_ := false
 
@@ -309,6 +338,7 @@ class TransactionManager_:
   If the manager later receives a message for this transaction it will be treated as an error.
   */
   leave id:
+    last-request_ = null
     transactions_.remove id
     // Allow new transactions to start and error out transactions that are stuck in $get_frame.
     signal_.raise
@@ -330,6 +360,7 @@ class TransactionManager_:
   */
   write id/int frame/Frame -> none:
     assert: frame.transaction-id == id
+    last-request_ = frame
     transport_.write frame
 
   dispatch_ frame-or-exception -> bool:
@@ -348,6 +379,9 @@ class TransactionManager_:
       if transactions_.is-empty:
         // Nobody is waiting anymore.
         return false
+      if frame-or-exception is Frame:
+        // Drop late responses, for example from a different station.
+        if not last-request_ or not frame-or-exception.is-response-to_ last-request_: return false
       transaction-id = transactions_.keys.first
 
     // There should never be more than one response frame for a given transaction.
