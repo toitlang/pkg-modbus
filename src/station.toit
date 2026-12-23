@@ -358,12 +358,15 @@ class HoldingRegisters extends RegisterReader:
 
   This is a convenience function using $write-many.
 
-  Splits the $value byte-array inte 16-bit chunks (registers) and writes them to the station.
+  Splits the $value byte-array into 16-bit chunks (registers) and writes them to the station.
+
+  If the size of the $value is odd, then the last byte is in the high byte of the last register, where
+    $read-byte-array and $read-string expect it. The low byte is 0.
   */
   write-byte-array --address/int value/ByteArray -> none:
     registers := List (value.size + 1) / 2
     (value.size / 2).repeat: registers[it] = io.BIG-ENDIAN.uint16 value it * 2
-    if value.size % 2 == 1: registers[registers.size - 1] = value.last
+    if value.size % 2 == 1: registers[registers.size - 1] = value.last << 8
     write-many --address=address registers
 
   /**
