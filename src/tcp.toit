@@ -38,9 +38,14 @@ class TcpFramer implements Framer:
 
   read reader/io.Reader -> Frame?:
     if not reader.try-ensure-buffered HEADER-SIZE_: return null
+    length := io.BIG-ENDIAN.uint16 (reader.peek-bytes HEADER-SIZE_) 4
+    // The length includes the unit id and the function code.
+    if length < 2: throw "INVALID_FRAME"
+    // Don't consume anything before the whole frame is here. Otherwise a timeout would make
+    // the next call start in the middle of the frame.
+    reader.ensure-buffered HEADER-SIZE_ + length - 2
     header := reader.read-bytes HEADER-SIZE_
     transaction-id := io.BIG-ENDIAN.uint16 header 0
-    length := io.BIG-ENDIAN.uint16 header 4
     unit-id := io.BIG-ENDIAN.uint8 header 6
     function-code := io.BIG-ENDIAN.uint8 header 7
     data := reader.read-bytes length - 2
