@@ -126,6 +126,7 @@ test station/modbus.Station --is-serial/bool=false:
   expect-equals "toit!" str
   holding.write-string --address=27 "toit!"
   str = holding.read-string --address=27 --character-count=5
+  expect-equals "toit!" str
 
   f := 1.234567890123456789
   f-bytes64 := ByteArray 8: f.bits >> ((7 - it) * 8)
