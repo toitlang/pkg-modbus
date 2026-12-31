@@ -220,7 +220,8 @@ class SynchronousModbus extends ModbusBase:
   send_ --unit-id/int request/Request [deserialize-response] --is-broadcast/bool -> protocol.Response?:
     mutex_.do:
       if is-closed: throw "BUS_CLOSED"
-      id := next-transaction-id_++
+      id := next-transaction-id_
+      next-transaction-id_ = (id + 1) & Frame.TRANSACTION-ID-MASK
       frame := Frame --transaction-id=id --unit-id=unit-id --function-code=request.function-code --data=request.to-byte-array
       response-frame/Frame? := null
       exchange := :
@@ -299,8 +300,12 @@ class TransactionManager_:
   */
   enter -> int:
     signal_.wait: transactions_.size < max-concurrent-transactions_
-    id := next-id_++
-    transactions_.update id --if-absent=null: throw "invalid id"
+    // After a wrap-around the next ID could still be in use by a slow request.
+    while transactions_.contains next-id_:
+      next-id_ = (next-id_ + 1) & Frame.TRANSACTION-ID-MASK
+    id := next-id_
+    next-id_ = (id + 1) & Frame.TRANSACTION-ID-MASK
+    transactions_[id] = null
     return id
 
   /**
